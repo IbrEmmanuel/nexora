@@ -65,7 +65,6 @@ export const api = {
       body: JSON.stringify({ email }),
     }).then(r => r.json())
   },
-  chatStream:   (circle) => new EventSource(`${BASE}/chat/${encodeURIComponent(circle)}/stream`),
   // forms
   apply:       (body) => post('/applications', body),
   contact:     (body) => post('/contact', body),
