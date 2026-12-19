@@ -30,3 +30,6 @@ server/data/*.json
 build-out.txt
 build-err.txt
 start-all.cmd
+
+.vercel
+.env*
