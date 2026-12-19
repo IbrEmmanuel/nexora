@@ -1,11 +1,10 @@
-import express from 'express'
-import cors from 'cors'
-import fs from 'fs'
-import path from 'path'
+const express = require('express')
+const cors = require('cors')
+const fs = require('fs')
+const path = require('path')
 
-// ── Persistence — use /tmp on Vercel, local server/data in dev ───────────────
-const IS_VERCEL = process.env.VERCEL === '1'
-const DATA_DIR = IS_VERCEL ? '/tmp/nexora-data' : path.join(process.cwd(), 'server', 'data')
+// ── Persistence ───────────────────────────────────────────────────────────────
+const DATA_DIR = '/tmp/nexora'
 if (!fs.existsSync(DATA_DIR)) fs.mkdirSync(DATA_DIR, { recursive: true })
 
 function readStore(name) {
@@ -24,7 +23,7 @@ function append(name, record) {
   return entry
 }
 
-// ── All static data ───────────────────────────────────────────────────────────
+// ── Data ──────────────────────────────────────────────────────────────────────
 const COHORT_DEADLINE = '2027-01-15T23:59:00+01:00'
 
 const programs = [
@@ -83,7 +82,6 @@ const mentors = [
 ]
 
 const employers = ['Zuma Energy', 'Gridhive', 'AeroSense Labs', 'Titan Drives', 'Fieldnode', 'Luminary AI', 'CoreStack Systems', 'Volta Charge']
-
 const roles = [
   { company: 'Luminary AI', title: 'Junior ML Engineer', city: 'Lagos / remote', track: 'AI' },
   { company: 'AeroSense Labs', title: 'Embedded Firmware Engineer', city: 'Nairobi', track: 'Embedded Systems' },
@@ -92,37 +90,22 @@ const roles = [
   { company: 'Titan Drives', title: 'Motor Drive Engineer', city: 'Johannesburg', track: 'Power Electronics' },
   { company: 'CoreStack Systems', title: 'RPA Developer', city: 'Remote', track: 'Automation' },
 ]
-
-const stats = [
-  { value: '8,200+', label: 'engineers trained' },
-  { value: '14', label: 'countries represented' },
-  { value: '12', label: 'live tracks' },
-  { value: '91%', label: 'complete the capstone they start' },
-]
-
-const homeStats = [
-  { value: '72%', label: 'of graduates report a new role or project within 90 days' },
-  { value: '16', label: 'average seats — every critique has your name on it' },
-  { value: '7 days', label: 'full refund window after the first live session' },
-  { value: '40%', label: 'scholarship lane for a written case' },
-]
-
+const stats = [{ value: '8,200+', label: 'engineers trained' }, { value: '14', label: 'countries represented' }, { value: '12', label: 'live tracks' }, { value: '91%', label: 'complete the capstone they start' }]
+const homeStats = [{ value: '72%', label: 'of graduates report a new role or project within 90 days' }, { value: '16', label: 'average seats — every critique has your name on it' }, { value: '7 days', label: 'full refund window after the first live session' }, { value: '40%', label: 'scholarship lane for a written case' }]
 const values = [
   { title: 'Hardware in the room', body: 'Every embedded and power track ships a physical kit. You debug real silicon, not a simulator that always works.' },
   { title: 'Mentors still building', body: 'Critique comes from engineers who taped out a chip or commissioned a drive this quarter — not a frozen slide deck.' },
   { title: 'Rooms with a standard', body: 'Cohorts are capped at 20. You get feedback with your name on it, and you owe the room the same rigour.' },
   { title: 'Access without compromise', body: 'Payment plans and a scholarship lane exist. The lab standard does not drop because someone paid in installments.' },
 ]
-
 const faqs = [
-  { q: 'Do I need hardware to join an embedded or power track?', a: 'We ship a component kit before the first session. The kit cost is included in the tuition. If you are remote we work with a courier partner in Lagos, Nairobi, Accra, and Johannesburg.' },
+  { q: 'Do I need hardware to join an embedded or power track?', a: 'We ship a component kit before the first session. The kit cost is included in the tuition.' },
   { q: 'How is a cohort different from the Studio?', a: 'A cohort is live, capped, and has a weekly lab with a deadline. The Studio is self-paced — same material, your calendar, no live room.' },
-  { q: 'What does the week look like?', a: 'One live class, one hardware or simulation lab, and an async critique session. Expect 8–12 hours. All recordings stay up for the cohort term.' },
+  { q: 'What does the week look like?', a: 'One live class, one hardware or simulation lab, and an async critique session. Expect 8–12 hours.' },
   { q: 'Can I pay in installments?', a: 'Yes — two or three payments before week four. A scholarship lane covers up to 40% for applicants who write a specific case.' },
   { q: 'What certification do I get?', a: 'A completion record and a portfolio artifact — a working PCB, a deployed model, a commissioned PLC program — that you can demo in an interview.' },
   { q: 'What background do I need?', a: 'Each program page lists the prerequisite clearly. AI and Automation starter tracks need only Python basics. Embedded and Power tracks need electronics fundamentals.' },
 ]
-
 const questions = [
   { id: 'domain', prompt: 'Which engineering domain interests you most?', options: [{ id: 'ai', label: 'AI — building models and intelligent systems' }, { id: 'automation', label: 'Automation — PLCs, bots, and IoT' }, { id: 'embedded', label: 'Embedded Systems — firmware and real-time hardware' }, { id: 'power', label: 'Power Electronics — converters, drives, and energy' }] },
   { id: 'level', prompt: 'Where are you starting?', options: [{ id: 'new', label: 'New to this — I need the foundations first' }, { id: 'some', label: 'I have some exposure but no professional project yet' }, { id: 'working', label: 'I already work in this area and want a higher standard' }] },
@@ -130,10 +113,8 @@ const questions = [
   { id: 'hours', prompt: 'How many hours can you protect each week?', options: [{ id: 'light', label: 'About 4 — Studio self-paced' }, { id: 'steady', label: '8 — a standard cohort' }, { id: 'deep', label: '10 or more — a full intensive cohort' }] },
   { id: 'room', prompt: 'What kind of learning environment helps you finish?', options: [{ id: 'live', label: 'Live critique with a fixed deadline' }, { id: 'solo', label: 'Self-managed, I will hold myself accountable' }, { id: 'either', label: 'Either, as long as the work is real' }] },
 ]
-
 const scoreTable = { ai: 'applied-machine-learning', automation: 'industrial-automation', embedded: 'embedded-c-programming', power: 'power-converter-design' }
 const studioScoreTable = { ai: 'python-for-ml', automation: 'plc-starter', embedded: 'arduino-to-stm32', power: 'ltspice-simulation' }
-
 function recommend(answers) {
   let slug = scoreTable[answers.domain] || 'applied-machine-learning'
   if (answers.domain === 'ai' && answers.level === 'working') slug = 'nlp-and-llm-engineering'
@@ -141,47 +122,33 @@ function recommend(answers) {
   if (answers.domain === 'power' && answers.level === 'working') slug = 'motor-drives-and-control'
   if (answers.domain === 'automation' && answers.goal === 'project') slug = 'iot-systems-design'
   if (answers.hours === 'light' || answers.room === 'solo') {
-    const studioSlug = studioScoreTable[answers.domain] || 'python-for-ml'
-    return { kind: 'studio', slug: studioSlug, programSlug: slug }
+    return { kind: 'studio', slug: studioScoreTable[answers.domain] || 'python-for-ml', programSlug: slug }
   }
   return { kind: 'cohort', slug, programSlug: slug }
 }
-
 const tracks = ['All', 'AI', 'Automation', 'Embedded Systems', 'Power Electronics']
-
 const circles = [
   { name: 'AI & ML lab', when: 'Tuesdays · online', detail: 'Bring a model, a dataset problem, or a prompt system. Leave with feedback and a next experiment.' },
   { name: 'Hardware teardown', when: 'Thursdays · online', detail: 'Live circuit or firmware review. Someone shares a schematic or a logic-analyser trace and the room critiques it.' },
   { name: 'Automation clinic', when: 'Saturdays · Lagos & remote', detail: 'PLC programs, RPA bots, and IoT flows — show what you built and get a code review.' },
   { name: 'Power & energy desk', when: 'Monthly · online', detail: 'Converter designs, simulation results, and energy system proposals reviewed by working engineers.' },
 ]
-
 const policyBlocks = [
-  { title: 'Attendance', body: 'Live sessions are recorded. You may miss two sessions in a short cohort and three in a ten-week cohort. Lab deadlines still stand. Ten days of silence without a note closes your active seat.' },
-  { title: 'Work standard', body: 'Submissions must be your own. You may use simulation tools and AI assistants if you label what the tool produced and what decisions you made.' },
-  { title: 'Lab kit', body: 'Hardware kits ship before week one. You are responsible for the kit during the cohort. Report a faulty item within 48 hours of receipt.' },
-  { title: 'Conduct', body: "Critique is technical and direct. Personal attacks, harassment, and sharing another scholar's unpublished design or code outside the room end the seat immediately." },
-  { title: 'Payments', body: 'Installments must clear before week four. A failed payment pauses lab access until it is resolved.' },
-  { title: 'Scholarships', body: 'Up to 40% off for a written case: the role you are targeting, the specific gap, and the hours you can protect.' },
-  { title: 'Data', body: 'We store your application, lab submissions, and email for the cohort duration plus two years. Write to hello@nexora.academy to request a copy or deletion.' },
+  { title: 'Attendance', body: 'Live sessions are recorded. You may miss two sessions in a short cohort and three in a ten-week cohort.' },
+  { title: 'Work standard', body: 'Submissions must be your own. Label any AI-assisted work clearly.' },
+  { title: 'Lab kit', body: 'Hardware kits ship before week one. Report a faulty item within 48 hours of receipt.' },
+  { title: 'Conduct', body: "Critique is technical and direct. Personal attacks end the seat immediately." },
+  { title: 'Payments', body: 'Installments must clear before week four.' },
+  { title: 'Scholarships', body: 'Up to 40% off for a written case targeting a specific role and gap.' },
+  { title: 'Data', body: 'Write to hello@nexora.academy to request a copy or deletion of your data.' },
 ]
 
-// ── SSE in-memory store (chat) ────────────────────────────────────────────────
-const sseClients = {}
-function circleKey(c) { return c.toLowerCase().replace(/\s+/g, '-') }
-function broadcast(circle, payload) {
-  const clients = sseClients[circleKey(circle)]
-  if (!clients) return
-  const data = `data: ${JSON.stringify(payload)}\n\n`
-  for (const res of clients) { try { res.write(data) } catch {} }
-}
-
-// ── Express ───────────────────────────────────────────────────────────────────
+// ── Express app ───────────────────────────────────────────────────────────────
 const app = express()
 app.use(cors())
 app.use(express.json())
 
-// static data
+app.get('/api/health',         (_, r) => r.json({ ok: true, time: new Date().toISOString() }))
 app.get('/api/programs',       (_, r) => r.json(programs))
 app.get('/api/programs/:slug', (q, r) => { const p = programs.find(x => x.slug === q.params.slug); p ? r.json(p) : r.status(404).json({ error: 'Not found' }) })
 app.get('/api/studio',         (_, r) => r.json(studioCourses))
@@ -200,34 +167,24 @@ app.get('/api/circles',        (_, r) => r.json(circles))
 app.get('/api/policy',         (_, r) => r.json(policyBlocks))
 app.get('/api/cohort-info',    (_, r) => r.json({ deadline: COHORT_DEADLINE, name: 'Cohort 12', featured: programs[0] }))
 app.get('/api/questions',      (_, r) => r.json(questions))
-app.get('/api/health',         (_, r) => r.json({ ok: true, time: new Date().toISOString() }))
 
-// recommend
 app.post('/api/recommend', (q, r) => {
   const { answers } = q.body
   if (!answers) return r.status(400).json({ error: 'answers required' })
   const rec = recommend(answers)
-  const program = programs.find(p => p.slug === rec.programSlug)
-  const studio = rec.kind === 'studio' ? studioCourses.find(c => c.slug === rec.slug) : null
-  r.json({ recommendation: rec, program, studio })
+  r.json({ recommendation: rec, program: programs.find(p => p.slug === rec.programSlug), studio: rec.kind === 'studio' ? studioCourses.find(c => c.slug === rec.slug) : null })
 })
 
-// seats
 app.get('/api/programs/:slug/seats', (q, r) => {
   const prog = programs.find(p => p.slug === q.params.slug)
   if (!prog) return r.status(404).json({ error: 'Not found' })
-  const apps = readStore('applications').filter(a => a.track === q.params.slug && a.kind === 'cohort')
-  const taken = apps.length
-  const remaining = Math.max(0, prog.seats - taken)
-  r.json({ slug: prog.slug, total: prog.seats, taken, remaining, pct: Math.round((taken / prog.seats) * 100) })
+  const taken = readStore('applications').filter(a => a.track === q.params.slug && a.kind === 'cohort').length
+  r.json({ slug: prog.slug, total: prog.seats, taken, remaining: Math.max(0, prog.seats - taken), pct: Math.round((taken / prog.seats) * 100) })
 })
 
-// reviews
 app.get('/api/reviews/:slug', (q, r) => {
-  const all = readStore('reviews').filter(x => x.slug === q.params.slug)
-  const reviews = all.map(x => ({ id: x.id, name: x.name, rating: x.rating, body: x.body, createdAt: x.createdAt }))
-  const avg = reviews.length ? +(reviews.reduce((s, x) => s + x.rating, 0) / reviews.length).toFixed(1) : null
-  r.json({ reviews, avg, count: reviews.length })
+  const all = readStore('reviews').filter(x => x.slug === q.params.slug).map(x => ({ id: x.id, name: x.name, rating: x.rating, body: x.body, createdAt: x.createdAt }))
+  r.json({ reviews: all, avg: all.length ? +(all.reduce((s, x) => s + x.rating, 0) / all.length).toFixed(1) : null, count: all.length })
 })
 app.post('/api/reviews/:slug', (q, r) => {
   const { name, email, rating, body } = q.body
@@ -241,10 +198,7 @@ app.post('/api/reviews/:slug', (q, r) => {
   r.status(201).json({ ok: true, review: { id: rec.id, name: rec.name, rating: rec.rating, body: rec.body, createdAt: rec.createdAt } })
 })
 
-// Q&A
-app.get('/api/programs/:slug/questions', (q, r) => {
-  r.json(readStore('program-questions').filter(x => x.slug === q.params.slug).map(x => ({ id: x.id, name: x.name, question: x.question, answer: x.answer || null, createdAt: x.createdAt })))
-})
+app.get('/api/programs/:slug/questions', (q, r) => r.json(readStore('program-questions').filter(x => x.slug === q.params.slug).map(x => ({ id: x.id, name: x.name, question: x.question, answer: x.answer || null, createdAt: x.createdAt }))))
 app.post('/api/programs/:slug/questions', (q, r) => {
   const { name, email, question } = q.body
   if (!name || !email || !question) return r.status(400).json({ error: 'name, email, and question are required' })
@@ -253,7 +207,6 @@ app.post('/api/programs/:slug/questions', (q, r) => {
   r.status(201).json({ ok: true, question: { id: rec.id, name: rec.name, question: rec.question, answer: null, createdAt: rec.createdAt } })
 })
 
-// waitlist
 app.post('/api/programs/:slug/waitlist', (q, r) => {
   const { name, email } = q.body
   if (!name || !email) return r.status(400).json({ error: 'name and email are required' })
@@ -264,7 +217,6 @@ app.post('/api/programs/:slug/waitlist', (q, r) => {
 })
 app.get('/api/programs/:slug/waitlist/count', (q, r) => r.json({ count: readStore('waitlist').filter(w => w.slug === q.params.slug).length }))
 
-// related
 app.get('/api/programs/:slug/related', (q, r) => {
   const prog = programs.find(p => p.slug === q.params.slug)
   if (!prog) return r.status(404).json({ error: 'Not found' })
@@ -276,18 +228,15 @@ app.get('/api/studio/:slug/related', (q, r) => {
   r.json(studioCourses.filter(c => c.track === course.track && c.slug !== course.slug).slice(0, 3).map(c => ({ slug: c.slug, title: c.title, blurb: c.blurb, hours: c.hours, price: c.price, track: c.track })))
 })
 
-// progress
 app.get('/api/studio/:slug/progress', (q, r) => {
-  const { email } = q.query
-  if (!email) return r.status(400).json({ error: 'email required' })
-  const rec = readStore('progress').find(p => p.slug === q.params.slug && p.email === email.toLowerCase())
-  r.json({ completed: rec?.completed || [] })
+  if (!q.query.email) return r.status(400).json({ error: 'email required' })
+  const rec = readStore('progress').find(p => p.slug === q.params.slug && p.email === q.query.email.toLowerCase())
+  r.json({ completed: rec ? rec.completed : [] })
 })
 app.post('/api/studio/:slug/progress', (q, r) => {
   const { email, module } = q.body
   if (!email || !module) return r.status(400).json({ error: 'email and module are required' })
-  const enrolled = readStore('applications').some(a => a.track === q.params.slug && a.email === email.toLowerCase())
-  if (!enrolled) return r.status(403).json({ error: 'Not enrolled in this course' })
+  if (!readStore('applications').some(a => a.track === q.params.slug && a.email === email.toLowerCase())) return r.status(403).json({ error: 'Not enrolled' })
   const all = readStore('progress')
   const idx = all.findIndex(p => p.slug === q.params.slug && p.email === email.toLowerCase())
   if (idx === -1) { const e = append('progress', { slug: q.params.slug, email: email.toLowerCase(), completed: [module] }); return r.json({ completed: e.completed }) }
@@ -296,11 +245,9 @@ app.post('/api/studio/:slug/progress', (q, r) => {
   r.json({ completed: all[idx].completed })
 })
 
-// community
 app.get('/api/community/members', (q, r) => {
   const all = readStore('community')
-  const filtered = q.query.circle ? all.filter(x => x.circle === q.query.circle) : all
-  r.json(filtered.map(x => ({ name: x.name, circle: x.circle, joinedAt: x.createdAt })))
+  r.json((q.query.circle ? all.filter(x => x.circle === q.query.circle) : all).map(x => ({ name: x.name, circle: x.circle, joinedAt: x.createdAt })))
 })
 app.get('/api/community/counts', (_, r) => {
   const counts = {}
@@ -312,36 +259,21 @@ app.post('/api/community', (q, r) => {
   if (!name || !email) return r.status(400).json({ error: 'name and email are required' })
   if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return r.status(400).json({ error: 'Invalid email' })
   if (readStore('community').some(x => x.email === email.toLowerCase() && x.circle === circle)) return r.status(409).json({ error: 'Already joined this circle' })
-  const rec = append('community', { name: name.trim(), email: email.toLowerCase(), circle })
-  r.status(201).json({ ok: true, record: rec })
+  r.status(201).json({ ok: true, record: append('community', { name: name.trim(), email: email.toLowerCase(), circle }) })
 })
 
-// chat
-app.get('/api/chat/:circle/stream', (q, r) => {
-  const circle = decodeURIComponent(q.params.circle)
-  const key = circleKey(circle)
-  r.set({ 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache', 'Connection': 'keep-alive' })
-  r.flushHeaders()
-  const hb = setInterval(() => { try { r.write(': ping\n\n') } catch {} }, 25000)
-  if (!sseClients[key]) sseClients[key] = new Set()
-  sseClients[key].add(r)
-  q.on('close', () => { clearInterval(hb); sseClients[key]?.delete(r) })
-})
 app.get('/api/chat/:circle/messages', (q, r) => {
   const circle = decodeURIComponent(q.params.circle)
-  const msgs = readStore('messages').filter(m => m.circle === circle).slice(-100).map(m => ({ id: m.id, name: m.name, text: m.text, circle: m.circle, createdAt: m.createdAt }))
-  r.json(msgs)
+  r.json(readStore('messages').filter(m => m.circle === circle).slice(-100).map(m => ({ id: m.id, name: m.name, text: m.text, circle: m.circle, createdAt: m.createdAt })))
 })
 app.post('/api/chat/:circle/messages', (q, r) => {
   const circle = decodeURIComponent(q.params.circle)
   const { name, email, text } = q.body
-  if (!name || !email || !text?.trim()) return r.status(400).json({ error: 'name, email, and text are required' })
+  if (!name || !email || !text || !text.trim()) return r.status(400).json({ error: 'name, email, and text are required' })
   if (text.trim().length > 1000) return r.status(400).json({ error: 'Message too long' })
   if (!readStore('community').some(m => m.email === email.toLowerCase() && m.circle === circle)) return r.status(403).json({ error: 'Join this circle before chatting' })
   const msg = append('messages', { circle, name: name.trim(), email: email.toLowerCase(), text: text.trim() })
-  const safe = { id: msg.id, name: msg.name, text: msg.text, circle: msg.circle, createdAt: msg.createdAt }
-  broadcast(circle, safe)
-  r.status(201).json({ ok: true, message: safe })
+  r.status(201).json({ ok: true, message: { id: msg.id, name: msg.name, text: msg.text, circle: msg.circle, createdAt: msg.createdAt } })
 })
 app.delete('/api/chat/:circle/messages/:id', (q, r) => {
   const circle = decodeURIComponent(q.params.circle)
@@ -352,17 +284,14 @@ app.delete('/api/chat/:circle/messages/:id', (q, r) => {
   if (!msg) return r.status(404).json({ error: 'Not found' })
   if (msg.email !== email.toLowerCase()) return r.status(403).json({ error: 'Not your message' })
   writeStore('messages', all.filter(m => m.id !== q.params.id))
-  broadcast(circle, { type: 'delete', id: q.params.id })
   r.json({ ok: true })
 })
 
-// forms
 app.post('/api/applications', (q, r) => {
   const { name, email, city, track, title, kind, hours, plan, note } = q.body
   if (!name || !email || !track) return r.status(400).json({ error: 'name, email, and track are required' })
   if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return r.status(400).json({ error: 'Invalid email' })
-  const rec = append('applications', { name: name.trim(), email: email.toLowerCase(), city, track, title, kind, hours, plan, note })
-  r.status(201).json({ ok: true, record: rec })
+  r.status(201).json({ ok: true, record: append('applications', { name: name.trim(), email: email.toLowerCase(), city, track, title, kind, hours, plan, note }) })
 })
 app.get('/api/applications', (_, r) => r.json(readStore('applications')))
 
@@ -370,23 +299,20 @@ app.post('/api/contact', (q, r) => {
   const { name, email, topic, message } = q.body
   if (!name || !email || !message) return r.status(400).json({ error: 'name, email, and message are required' })
   if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return r.status(400).json({ error: 'Invalid email' })
-  const rec = append('contact', { name: name.trim(), email: email.toLowerCase(), topic, message: message.trim() })
-  r.status(201).json({ ok: true, record: rec })
+  r.status(201).json({ ok: true, record: append('contact', { name: name.trim(), email: email.toLowerCase(), topic, message: message.trim() }) })
 })
 
 app.post('/api/newsletter', (q, r) => {
   const { email } = q.body
   if (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return r.status(400).json({ error: 'Valid email required' })
   if (readStore('newsletter').some(x => x.email === email.toLowerCase())) return r.status(409).json({ error: 'Already subscribed' })
-  const rec = append('newsletter', { email: email.toLowerCase() })
-  r.status(201).json({ ok: true, record: rec })
+  r.status(201).json({ ok: true, record: append('newsletter', { email: email.toLowerCase() }) })
 })
 
 app.post('/api/assessments', (q, r) => {
   const { answers, recommendation } = q.body
   if (!answers || !recommendation) return r.status(400).json({ error: 'answers and recommendation are required' })
-  const rec = append('assessments', { answers, recommendation })
-  r.status(201).json({ ok: true, record: rec })
+  r.status(201).json({ ok: true, record: append('assessments', { answers, recommendation }) })
 })
 
-export default app
+module.exports = app
