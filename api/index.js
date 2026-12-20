@@ -497,10 +497,68 @@ export default async function handler(req, res) {
     }
 
     if (method === 'POST' && p === '/assessments') {
-      const { answers, recommendation } = body
+      const { answers, recommendation, email, name } = body
       if (!answers || !recommendation) return err(res, 'answers and recommendation are required')
-      const rec = await append('assessments', { answers, recommendation })
-      return json(res, { ok: true, record: rec }, 201)
+      const row = {
+        answers,
+        recommendation,
+        name: typeof name === 'string' && name.trim() ? name.trim() : null,
+        email: typeof email === 'string' && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) ? email.toLowerCase() : null,
+      }
+      // upsert per learner when an email is supplied
+      if (row.email) {
+        const all = await readStore('assessments')
+        await saveAll('assessments', all.filter(x => x.email !== row.email))
+      }
+      const rec = await append('assessments', row)
+      return json(res, { ok: true, record: { id: rec.id, createdAt: rec.createdAt } }, 201)
+    }
+    if (method === 'GET' && p === '/assessments/result') {
+      const email = (q.email || '').toLowerCase()
+      if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return err(res, 'email required')
+      const rows = (await readStore('assessments')).filter(x => x.email === email)
+      const latest = rows.length ? rows.reduce((a, b) => (new Date(b.createdAt) > new Date(a.createdAt) ? b : a)) : null
+      if (!latest) return json(res, { found: false })
+      return json(res, {
+        found: true,
+        createdAt: latest.createdAt,
+        answers: latest.answers,
+        recommendation: latest.recommendation,
+        name: latest.name,
+      })
+    }
+    if (method === 'GET' && p === '/assessments/stats') {
+      const rows = await readStore('assessments')
+      const dayAgo = Date.now() - 86400000
+      const bySlug = {}
+      let recent = 0
+      let named = 0
+      const seenEmails = new Set()
+      for (const r of rows) {
+        const slug = r.recommendation && r.recommendation.slug
+        if (slug) bySlug[slug] = (bySlug[slug] || 0) + 1
+        if (new Date(r.createdAt).getTime() >= dayAgo) recent++
+        if (r.email) seenEmails.add(r.email)
+        if (r.name) named++
+      }
+      const byTrack = Object.entries(bySlug)
+        .map(([slug, count]) => {
+          const prog = programs.find(x => x.slug === slug)
+          const studio = studioCourses.find(x => x.slug === slug)
+          return { slug, count, title: prog ? prog.title : (studio ? studio.title : slug), kind: prog ? 'cohort' : 'studio' }
+        })
+        .sort((a, b) => b.count - a.count)
+      return json(res, {
+        total: rows.length,
+        uniqueLearners: seenEmails.size,
+        last24h: recent,
+        byTrack,
+        recentPeople: rows
+          .filter(x => x.name)
+          .slice(-5)
+          .reverse()
+          .map(x => ({ name: x.name, trackSlug: x.recommendation && x.recommendation.slug, createdAt: x.createdAt })),
+      })
     }
 
     return err(res, 'Not found', 404)

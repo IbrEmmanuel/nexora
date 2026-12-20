@@ -72,6 +72,9 @@ export const api = {
   contact:     (body) => post('/contact', body),
   newsletter:  (body) => post('/newsletter', body),
   community:   (body) => post('/community', body),
+  assess:      (body) => post('/assessments', body),
+  assessmentStats:  () => get('/assessments/stats'),
+  assessmentResult: (email) => get(`/assessments/result?email=${encodeURIComponent(email)}`),
 }
 
 export const naira = (n) =>
