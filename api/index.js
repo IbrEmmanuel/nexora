@@ -1,27 +1,106 @@
 import fs from 'fs'
 import path from 'path'
 
-// ── Persistence ───────────────────────────────────────────────────────────────
+// ── Durable storage layer ─────────────────────────────────────────────────────
+// Postgres when DATABASE_URL is set (production), JSON files otherwise (local dev).
+const USE_PG = !!process.env.DATABASE_URL
 const DATA_DIR = '/tmp/nexora'
-if (!fs.existsSync(DATA_DIR)) fs.mkdirSync(DATA_DIR, { recursive: true })
+if (!USE_PG && !fs.existsSync(DATA_DIR)) fs.mkdirSync(DATA_DIR, { recursive: true })
 
-function readStore(name) {
-  const file = path.join(DATA_DIR, `${name}.json`)
-  if (!fs.existsSync(file)) return []
-  try { return JSON.parse(fs.readFileSync(file, 'utf8')) } catch { return [] }
+let pool = null
+async function getPool() {
+  if (pool) return pool
+  const { Pool } = await import('pg')
+  pool = new Pool({
+    connectionString: process.env.DATABASE_URL,
+    ssl: { rejectUnauthorized: false },
+    max: 3,
+  })
+  return pool
 }
-function writeStore(name, data) {
-  fs.writeFileSync(path.join(DATA_DIR, `${name}.json`), JSON.stringify(data, null, 2))
+
+function table(name) {
+  const t = name.replace(/[^a-z0-9]/g, '_')
+  return `n_${t}`
 }
-function append(name, record) {
-  const all = readStore(name)
-  const entry = { ...record, id: Date.now().toString(36) + Math.random().toString(36).slice(2, 6), createdAt: new Date().toISOString() }
-  all.push(entry)
-  writeStore(name, all)
+
+async function ensureTable(t) {
+  const db = await getPool()
+  await db.query(
+    `CREATE TABLE IF NOT EXISTS "${t}" (
+       id text PRIMARY KEY,
+       created_at timestamptz DEFAULT now(),
+       data jsonb NOT NULL
+     )`
+  )
+}
+
+function stripMeta(rec) {
+  const { id, createdAt, ...rest } = rec
+  return rest
+}
+
+async function readStore(name) {
+  if (!USE_PG) {
+    const file = path.join(DATA_DIR, `${name}.json`)
+    if (!fs.existsSync(file)) return []
+    try { return JSON.parse(fs.readFileSync(file, 'utf8')) } catch { return [] }
+  }
+  const t = table(name)
+  await ensureTable(t)
+  const r = await (await getPool()).query(`SELECT id, created_at, data FROM "${t}"`)
+  return r.rows.map(row => ({ ...row.data, id: row.id, createdAt: new Date(row.created_at).toISOString() }))
+}
+
+async function append(name, record) {
+  const entry = {
+    ...record,
+    id: Date.now().toString(36) + Math.random().toString(36).slice(2, 6),
+    createdAt: new Date().toISOString(),
+  }
+  if (!USE_PG) {
+    const all = await readStore(name)
+    all.push(entry)
+    fs.writeFileSync(path.join(DATA_DIR, `${name}.json`), JSON.stringify(all, null, 2))
+    return entry
+  }
+  const t = table(name)
+  await ensureTable(t)
+  await (await getPool()).query(
+    `INSERT INTO "${t}" (id, created_at, data) VALUES ($1, $2, $3)`,
+    [entry.id, entry.createdAt, JSON.stringify(stripMeta(entry))]
+  )
   return entry
 }
 
-// ── All data ──────────────────────────────────────────────────────────────────
+async function saveAll(name, rows) {
+  if (!USE_PG) {
+    fs.writeFileSync(path.join(DATA_DIR, `${name}.json`), JSON.stringify(rows, null, 2))
+    return
+  }
+  const t = table(name)
+  await ensureTable(t)
+  const db = await getPool()
+  const client = await db.connect()
+  try {
+    await client.query('BEGIN')
+    await client.query(`DELETE FROM "${t}"`)
+    for (const row of rows) {
+      await client.query(
+        `INSERT INTO "${t}" (id, created_at, data) VALUES ($1, $2, $3)`,
+        [row.id, row.createdAt, JSON.stringify(stripMeta(row))]
+      )
+    }
+    await client.query('COMMIT')
+  } catch (e) {
+    await client.query('ROLLBACK')
+    throw e
+  } finally {
+    client.release()
+  }
+}
+
+// ── Content ───────────────────────────────────────────────────────────────────
 const COHORT_DEADLINE = '2027-01-15T23:59:00+01:00'
 
 const programs = [
@@ -141,14 +220,17 @@ const policyBlocks = [
   { title: 'Data', body: 'Write to hello@nexora.academy to request a copy or deletion of your data.' },
 ]
 
-// ── Router ────────────────────────────────────────────────────────────────────
+// ── HTTP helpers ──────────────────────────────────────────────────────────────
 function json(res, data, status = 200) {
-  res.writeHead(status, { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Methods': 'GET,POST,DELETE,OPTIONS', 'Access-Control-Allow-Headers': 'Content-Type' })
+  res.writeHead(status, {
+    'Content-Type': 'application/json',
+    'Access-Control-Allow-Origin': '*',
+    'Access-Control-Allow-Methods': 'GET,POST,DELETE,OPTIONS',
+    'Access-Control-Allow-Headers': 'Content-Type',
+  })
   res.end(JSON.stringify(data))
 }
-
 function err(res, msg, status = 400) { json(res, { error: msg }, status) }
-
 function readBody(req) {
   return new Promise(resolve => {
     let data = ''
@@ -158,223 +240,243 @@ function readBody(req) {
 }
 
 export default async function handler(req, res) {
-  const url = new URL(req.url, `http://${req.headers.host}`)
-  const p = url.pathname.replace(/^\/api/, '')
-  const method = req.method.toUpperCase()
+  try {
+    const url = new URL(req.url, `http://${req.headers.host}`)
+    const p = url.pathname.replace(/^\/api/, '')
+    const method = req.method.toUpperCase()
+    if (method === 'OPTIONS') return json(res, {})
+    const body = (method === 'POST' || method === 'DELETE') ? await readBody(req) : {}
+    const q = Object.fromEntries(url.searchParams)
 
-  // CORS preflight
-  if (method === 'OPTIONS') { json(res, {}); return }
+    // ── Catalog ────────────────────────────────────────────────────────────────
+    if (method === 'GET' && p === '/health')      return json(res, { ok: true, time: new Date().toISOString(), store: USE_PG ? 'postgres' : 'file' })
+    if (method === 'GET' && p === '/programs')    return json(res, programs)
+    if (method === 'GET' && p === '/studio')      return json(res, studioCourses)
+    if (method === 'GET' && p === '/paths')       return json(res, paths)
+    if (method === 'GET' && p === '/stories')     return json(res, stories)
+    if (method === 'GET' && p === '/mentors')     return json(res, mentors)
+    if (method === 'GET' && p === '/employers')   return json(res, employers)
+    if (method === 'GET' && p === '/roles')       return json(res, roles)
+    if (method === 'GET' && p === '/stats')       return json(res, stats)
+    if (method === 'GET' && p === '/home-stats')  return json(res, homeStats)
+    if (method === 'GET' && p === '/values')      return json(res, values)
+    if (method === 'GET' && p === '/faqs')        return json(res, faqs)
+    if (method === 'GET' && p === '/tracks')      return json(res, tracks)
+    if (method === 'GET' && p === '/circles')     return json(res, circles)
+    if (method === 'GET' && p === '/policy')      return json(res, policyBlocks)
+    if (method === 'GET' && p === '/cohort-info') return json(res, { deadline: COHORT_DEADLINE, name: 'Cohort 12', featured: programs[0] })
+    if (method === 'GET' && p === '/questions')   return json(res, questions)
 
-  const body = method === 'POST' || method === 'DELETE' ? await readBody(req) : {}
-  const q = Object.fromEntries(url.searchParams)
-
-  // ── Static data ─────────────────────────────────────────────────────────────
-  if (method === 'GET' && p === '/health')      return json(res, { ok: true, time: new Date().toISOString() })
-  if (method === 'GET' && p === '/programs')    return json(res, programs)
-  if (method === 'GET' && p === '/studio')      return json(res, studioCourses)
-  if (method === 'GET' && p === '/paths')       return json(res, paths)
-  if (method === 'GET' && p === '/stories')     return json(res, stories)
-  if (method === 'GET' && p === '/mentors')     return json(res, mentors)
-  if (method === 'GET' && p === '/employers')   return json(res, employers)
-  if (method === 'GET' && p === '/roles')       return json(res, roles)
-  if (method === 'GET' && p === '/stats')       return json(res, stats)
-  if (method === 'GET' && p === '/home-stats')  return json(res, homeStats)
-  if (method === 'GET' && p === '/values')      return json(res, values)
-  if (method === 'GET' && p === '/faqs')        return json(res, faqs)
-  if (method === 'GET' && p === '/tracks')      return json(res, tracks)
-  if (method === 'GET' && p === '/circles')     return json(res, circles)
-  if (method === 'GET' && p === '/policy')      return json(res, policyBlocks)
-  if (method === 'GET' && p === '/cohort-info') return json(res, { deadline: COHORT_DEADLINE, name: 'Cohort 12', featured: programs[0] })
-  if (method === 'GET' && p === '/questions')   return json(res, questions)
-
-  // program by slug
-  const progSlug = p.match(/^\/programs\/([^/]+)$/)
-  if (method === 'GET' && progSlug) {
-    const prog = programs.find(x => x.slug === progSlug[1])
-    return prog ? json(res, prog) : err(res, 'Not found', 404)
-  }
-
-  // studio by slug
-  const studioSlug = p.match(/^\/studio\/([^/]+)$/)
-  if (method === 'GET' && studioSlug) {
-    const c = studioCourses.find(x => x.slug === studioSlug[1])
-    return c ? json(res, c) : err(res, 'Not found', 404)
-  }
-
-  // ── Recommend ────────────────────────────────────────────────────────────────
-  if (method === 'POST' && p === '/recommend') {
-    const { answers } = body
-    if (!answers) return err(res, 'answers required')
-    const rec = recommend(answers)
-    return json(res, { recommendation: rec, program: programs.find(x => x.slug === rec.programSlug), studio: rec.kind === 'studio' ? studioCourses.find(x => x.slug === rec.slug) : null })
-  }
-
-  // ── Seats ─────────────────────────────────────────────────────────────────────
-  const seatsM = p.match(/^\/programs\/([^/]+)\/seats$/)
-  if (method === 'GET' && seatsM) {
-    const prog = programs.find(x => x.slug === seatsM[1])
-    if (!prog) return err(res, 'Not found', 404)
-    const taken = readStore('applications').filter(a => a.track === seatsM[1] && a.kind === 'cohort').length
-    return json(res, { slug: prog.slug, total: prog.seats, taken, remaining: Math.max(0, prog.seats - taken), pct: Math.round((taken / prog.seats) * 100) })
-  }
-
-  // ── Reviews ───────────────────────────────────────────────────────────────────
-  const reviewsM = p.match(/^\/reviews\/([^/]+)$/)
-  if (reviewsM) {
-    const slug = reviewsM[1]
-    if (method === 'GET') {
-      const all = readStore('reviews').filter(x => x.slug === slug).map(x => ({ id: x.id, name: x.name, rating: x.rating, body: x.body, createdAt: x.createdAt }))
-      return json(res, { reviews: all, avg: all.length ? +(all.reduce((s, x) => s + x.rating, 0) / all.length).toFixed(1) : null, count: all.length })
+    const progSlug = p.match(/^\/programs\/([^/]+)$/)
+    if (method === 'GET' && progSlug) {
+      const prog = programs.find(x => x.slug === progSlug[1])
+      return prog ? json(res, prog) : err(res, 'Not found', 404)
     }
-    if (method === 'POST') {
-      const { name, email, rating, body: rb } = body
-      if (!name || !email || !rating || !rb) return err(res, 'name, email, rating, and body are required')
+    const studioSlug = p.match(/^\/studio\/([^/]+)$/)
+    if (method === 'GET' && studioSlug) {
+      const c = studioCourses.find(x => x.slug === studioSlug[1])
+      return c ? json(res, c) : err(res, 'Not found', 404)
+    }
+
+    // ── Recommend ─────────────────────────────────────────────────────────────
+    if (method === 'POST' && p === '/recommend') {
+      const { answers } = body
+      if (!answers) return err(res, 'answers required')
+      const rec = recommend(answers)
+      return json(res, { recommendation: rec, program: programs.find(x => x.slug === rec.programSlug), studio: rec.kind === 'studio' ? studioCourses.find(x => x.slug === rec.slug) : null })
+    }
+
+    // ── Live seats (derived from persisted applications) ───────────────────────
+    const seatsM = p.match(/^\/programs\/([^/]+)\/seats$/)
+    if (method === 'GET' && seatsM) {
+      const prog = programs.find(x => x.slug === seatsM[1])
+      if (!prog) return err(res, 'Not found', 404)
+      const apps = (await readStore('applications')).filter(a => a.track === seatsM[1] && a.kind === 'cohort')
+      const taken = apps.length
+      return json(res, { slug: prog.slug, total: prog.seats, taken, remaining: Math.max(0, prog.seats - taken), pct: Math.round((taken / prog.seats) * 100) })
+    }
+
+    // ── Reviews ────────────────────────────────────────────────────────────────
+    const reviewsM = p.match(/^\/reviews\/([^/]+)$/)
+    if (reviewsM) {
+      const slug = reviewsM[1]
+      if (method === 'GET') {
+        const all = (await readStore('reviews')).filter(x => x.slug === slug)
+          .map(x => ({ id: x.id, name: x.name, rating: x.rating, body: x.body, createdAt: x.createdAt }))
+        return json(res, { reviews: all, avg: all.length ? +(all.reduce((s, x) => s + x.rating, 0) / all.length).toFixed(1) : null, count: all.length })
+      }
+      if (method === 'POST') {
+        const { name, email, rating, body: rb } = body
+        if (!name || !email || !rating || !rb) return err(res, 'name, email, rating, and body are required')
+        if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return err(res, 'Invalid email')
+        const rv = Number(rating)
+        if (!Number.isInteger(rv) || rv < 1 || rv > 5) return err(res, 'Rating must be 1–5')
+        if (rb.trim().length < 10) return err(res, 'Review too short')
+        if ((await readStore('reviews')).some(x => x.email === email.toLowerCase() && x.slug === slug)) return err(res, 'You already reviewed this program', 409)
+        const rec = await append('reviews', { slug, name: name.trim(), email: email.toLowerCase(), rating: rv, body: rb.trim() })
+        return json(res, { ok: true, review: { id: rec.id, name: rec.name, rating: rec.rating, body: rec.body, createdAt: rec.createdAt } }, 201)
+      }
+    }
+
+    // ── Program Q&A ────────────────────────────────────────────────────────────
+    const qaM = p.match(/^\/programs\/([^/]+)\/questions$/)
+    if (qaM) {
+      const slug = qaM[1]
+      if (method === 'GET') {
+        const qs = (await readStore('program-questions')).filter(x => x.slug === slug)
+          .map(x => ({ id: x.id, name: x.name, question: x.question, answer: x.answer || null, createdAt: x.createdAt }))
+        return json(res, qs)
+      }
+      if (method === 'POST') {
+        const { name, email, question } = body
+        if (!name || !email || !question) return err(res, 'name, email, and question are required')
+        if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return err(res, 'Invalid email')
+        const rec = await append('program-questions', { slug, name: name.trim(), email: email.toLowerCase(), question: question.trim(), answer: null })
+        return json(res, { ok: true, question: { id: rec.id, name: rec.name, question: rec.question, answer: null, createdAt: rec.createdAt } }, 201)
+      }
+    }
+
+    // ── Waitlist ───────────────────────────────────────────────────────────────
+    const wlM = p.match(/^\/programs\/([^/]+)\/waitlist$/)
+    if (method === 'POST' && wlM) {
+      const { name, email } = body
+      if (!name || !email) return err(res, 'name and email are required')
       if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return err(res, 'Invalid email')
-      const rv = Number(rating)
-      if (!Number.isInteger(rv) || rv < 1 || rv > 5) return err(res, 'Rating must be 1–5')
-      if (rb.trim().length < 10) return err(res, 'Review too short')
-      if (readStore('reviews').some(x => x.email === email.toLowerCase() && x.slug === slug)) return err(res, 'You already reviewed this program', 409)
-      const rec = append('reviews', { slug, name: name.trim(), email: email.toLowerCase(), rating: rv, body: rb.trim() })
-      return json(res, { ok: true, review: { id: rec.id, name: rec.name, rating: rec.rating, body: rec.body, createdAt: rec.createdAt } }, 201)
+      if ((await readStore('waitlist')).some(w => w.email === email.toLowerCase() && w.slug === wlM[1])) return err(res, 'Already on the waitlist', 409)
+      const rec = await append('waitlist', { slug: wlM[1], name: name.trim(), email: email.toLowerCase() })
+      return json(res, { ok: true, record: { id: rec.id, name: rec.name, createdAt: rec.createdAt } }, 201)
     }
-  }
+    const wlCM = p.match(/^\/programs\/([^/]+)\/waitlist\/count$/)
+    if (method === 'GET' && wlCM) {
+      const count = (await readStore('waitlist')).filter(w => w.slug === wlCM[1]).length
+      return json(res, { count })
+    }
 
-  // ── Q&A ───────────────────────────────────────────────────────────────────────
-  const qaM = p.match(/^\/programs\/([^/]+)\/questions$/)
-  if (qaM) {
-    const slug = qaM[1]
-    if (method === 'GET') return json(res, readStore('program-questions').filter(x => x.slug === slug).map(x => ({ id: x.id, name: x.name, question: x.question, answer: x.answer || null, createdAt: x.createdAt })))
-    if (method === 'POST') {
-      const { name, email, question } = body
-      if (!name || !email || !question) return err(res, 'name, email, and question are required')
+    // ── Related ───────────────────────────────────────────────────────────────
+    const relPM = p.match(/^\/programs\/([^/]+)\/related$/)
+    if (method === 'GET' && relPM) {
+      const prog = programs.find(x => x.slug === relPM[1])
+      if (!prog) return err(res, 'Not found', 404)
+      return json(res, programs.filter(x => x.track === prog.track && x.slug !== prog.slug).slice(0, 3).map(x => ({ slug: x.slug, title: x.title, blurb: x.blurb, weeks: x.weeks, price: x.price, track: x.track })))
+    }
+    const relSM = p.match(/^\/studio\/([^/]+)\/related$/)
+    if (method === 'GET' && relSM) {
+      const c = studioCourses.find(x => x.slug === relSM[1])
+      if (!c) return err(res, 'Not found', 404)
+      return json(res, studioCourses.filter(x => x.track === c.track && x.slug !== c.slug).slice(0, 3).map(x => ({ slug: x.slug, title: x.title, blurb: x.blurb, hours: x.hours, price: x.price, track: x.track })))
+    }
+
+    // ── Studio progress (persisted per learner) ───────────────────────────────
+    const progM = p.match(/^\/studio\/([^/]+)\/progress$/)
+    if (progM) {
+      const slug = progM[1]
+      if (method === 'GET') {
+        if (!q.email) return err(res, 'email required')
+        const rec = (await readStore('progress')).find(x => x.slug === slug && x.email === q.email.toLowerCase())
+        return json(res, { completed: rec ? rec.completed : [] })
+      }
+      if (method === 'POST') {
+        const { email, module } = body
+        if (!email || !module) return err(res, 'email and module are required')
+        if (!(await readStore('applications')).some(a => a.track === slug && a.email === email.toLowerCase())) return err(res, 'Not enrolled', 403)
+        const all = await readStore('progress')
+        const idx = all.findIndex(x => x.slug === slug && x.email === email.toLowerCase())
+        if (idx === -1) {
+          const rec = await append('progress', { slug, email: email.toLowerCase(), completed: [module] })
+          return json(res, { completed: rec.completed })
+        }
+        if (!all[idx].completed.includes(module)) all[idx].completed.push(module)
+        await saveAll('progress', all)
+        return json(res, { completed: all[idx].completed })
+      }
+    }
+
+    // ── Community ──────────────────────────────────────────────────────────────
+    if (method === 'GET' && p === '/community/members') {
+      const all = await readStore('community')
+      const filtered = q.circle ? all.filter(x => x.circle === q.circle) : all
+      return json(res, filtered.map(x => ({ name: x.name, circle: x.circle, joinedAt: x.createdAt })))
+    }
+    if (method === 'GET' && p === '/community/counts') {
+      const counts = {}
+      for (const x of await readStore('community')) counts[x.circle] = (counts[x.circle] || 0) + 1
+      return json(res, counts)
+    }
+    if (method === 'POST' && p === '/community') {
+      const { name, email, circle } = body
+      if (!name || !email) return err(res, 'name and email are required')
       if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return err(res, 'Invalid email')
-      const rec = append('program-questions', { slug, name: name.trim(), email: email.toLowerCase(), question: question.trim(), answer: null })
-      return json(res, { ok: true, question: { id: rec.id, name: rec.name, question: rec.question, answer: null, createdAt: rec.createdAt } }, 201)
+      if ((await readStore('community')).some(x => x.email === email.toLowerCase() && x.circle === circle)) return err(res, 'Already joined this circle', 409)
+      const rec = await append('community', { name: name.trim(), email: email.toLowerCase(), circle })
+      return json(res, { ok: true, record: rec }, 201)
     }
-  }
 
-  // ── Waitlist ──────────────────────────────────────────────────────────────────
-  const wlM = p.match(/^\/programs\/([^/]+)\/waitlist$/)
-  if (method === 'POST' && wlM) {
-    const { name, email } = body
-    if (!name || !email) return err(res, 'name and email are required')
-    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return err(res, 'Invalid email')
-    if (readStore('waitlist').some(w => w.email === email.toLowerCase() && w.slug === wlM[1])) return err(res, 'Already on the waitlist', 409)
-    const rec = append('waitlist', { slug: wlM[1], name: name.trim(), email: email.toLowerCase() })
-    return json(res, { ok: true, record: { id: rec.id, name: rec.name, createdAt: rec.createdAt } }, 201)
-  }
-  const wlCM = p.match(/^\/programs\/([^/]+)\/waitlist\/count$/)
-  if (method === 'GET' && wlCM) return json(res, { count: readStore('waitlist').filter(w => w.slug === wlCM[1]).length })
-
-  // ── Related ───────────────────────────────────────────────────────────────────
-  const relPM = p.match(/^\/programs\/([^/]+)\/related$/)
-  if (method === 'GET' && relPM) {
-    const prog = programs.find(x => x.slug === relPM[1])
-    if (!prog) return err(res, 'Not found', 404)
-    return json(res, programs.filter(x => x.track === prog.track && x.slug !== prog.slug).slice(0, 3).map(x => ({ slug: x.slug, title: x.title, blurb: x.blurb, weeks: x.weeks, price: x.price, track: x.track })))
-  }
-  const relSM = p.match(/^\/studio\/([^/]+)\/related$/)
-  if (method === 'GET' && relSM) {
-    const c = studioCourses.find(x => x.slug === relSM[1])
-    if (!c) return err(res, 'Not found', 404)
-    return json(res, studioCourses.filter(x => x.track === c.track && x.slug !== c.slug).slice(0, 3).map(x => ({ slug: x.slug, title: x.title, blurb: x.blurb, hours: x.hours, price: x.price, track: x.track })))
-  }
-
-  // ── Progress ──────────────────────────────────────────────────────────────────
-  const progM = p.match(/^\/studio\/([^/]+)\/progress$/)
-  if (progM) {
-    const slug = progM[1]
-    if (method === 'GET') {
-      if (!q.email) return err(res, 'email required')
-      const rec = readStore('progress').find(x => x.slug === slug && x.email === q.email.toLowerCase())
-      return json(res, { completed: rec ? rec.completed : [] })
+    // ── Circle chat (persisted, polled every 2s by clients) ───────────────────
+    const chatMsgM = p.match(/^\/chat\/([^/]+)\/messages$/)
+    if (chatMsgM) {
+      const circle = decodeURIComponent(chatMsgM[1])
+      if (method === 'GET') {
+        const msgs = (await readStore('messages')).filter(m => m.circle === circle).slice(-100)
+          .map(m => ({ id: m.id, name: m.name, text: m.text, circle: m.circle, createdAt: m.createdAt }))
+        return json(res, msgs)
+      }
+      if (method === 'POST') {
+        const { name, email, text } = body
+        if (!name || !email || !text || !text.trim()) return err(res, 'name, email, and text are required')
+        if (text.trim().length > 1000) return err(res, 'Message too long')
+        if (!(await readStore('community')).some(m => m.email === email.toLowerCase() && m.circle === circle)) return err(res, 'Join this circle before chatting', 403)
+        const msg = await append('messages', { circle, name: name.trim(), email: email.toLowerCase(), text: text.trim() })
+        return json(res, { ok: true, message: { id: msg.id, name: msg.name, text: msg.text, circle: msg.circle, createdAt: msg.createdAt } }, 201)
+      }
     }
-    if (method === 'POST') {
-      const { email, module } = body
-      if (!email || !module) return err(res, 'email and module are required')
-      if (!readStore('applications').some(a => a.track === slug && a.email === email.toLowerCase())) return err(res, 'Not enrolled', 403)
-      const all = readStore('progress')
-      const idx = all.findIndex(x => x.slug === slug && x.email === email.toLowerCase())
-      if (idx === -1) { const e = append('progress', { slug, email: email.toLowerCase(), completed: [module] }); return json(res, { completed: e.completed }) }
-      if (!all[idx].completed.includes(module)) all[idx].completed.push(module)
-      writeStore('progress', all)
-      return json(res, { completed: all[idx].completed })
+    const chatDelM = p.match(/^\/chat\/([^/]+)\/messages\/([^/]+)$/)
+    if (method === 'DELETE' && chatDelM) {
+      const circle = decodeURIComponent(chatDelM[1]), id = chatDelM[2]
+      const { email } = body
+      if (!email) return err(res, 'email required')
+      const all = await readStore('messages')
+      const msg = all.find(m => m.id === id && m.circle === circle)
+      if (!msg) return err(res, 'Not found', 404)
+      if (msg.email !== email.toLowerCase()) return err(res, 'Not your message', 403)
+      await saveAll('messages', all.filter(m => m.id !== id))
+      return json(res, { ok: true })
     }
-  }
 
-  // ── Community ─────────────────────────────────────────────────────────────────
-  if (method === 'GET' && p === '/community/members') {
-    const all = readStore('community')
-    return json(res, (q.circle ? all.filter(x => x.circle === q.circle) : all).map(x => ({ name: x.name, circle: x.circle, joinedAt: x.createdAt })))
-  }
-  if (method === 'GET' && p === '/community/counts') {
-    const counts = {}
-    for (const x of readStore('community')) counts[x.circle] = (counts[x.circle] || 0) + 1
-    return json(res, counts)
-  }
-  if (method === 'POST' && p === '/community') {
-    const { name, email, circle } = body
-    if (!name || !email) return err(res, 'name and email are required')
-    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return err(res, 'Invalid email')
-    if (readStore('community').some(x => x.email === email.toLowerCase() && x.circle === circle)) return err(res, 'Already joined this circle', 409)
-    return json(res, { ok: true, record: append('community', { name: name.trim(), email: email.toLowerCase(), circle }) }, 201)
-  }
-
-  // ── Chat ──────────────────────────────────────────────────────────────────────
-  const chatMsgM = p.match(/^\/chat\/([^/]+)\/messages$/)
-  if (chatMsgM) {
-    const circle = decodeURIComponent(chatMsgM[1])
-    if (method === 'GET') return json(res, readStore('messages').filter(m => m.circle === circle).slice(-100).map(m => ({ id: m.id, name: m.name, text: m.text, circle: m.circle, createdAt: m.createdAt })))
-    if (method === 'POST') {
-      const { name, email, text } = body
-      if (!name || !email || !text?.trim()) return err(res, 'name, email, and text are required')
-      if (text.trim().length > 1000) return err(res, 'Message too long')
-      if (!readStore('community').some(m => m.email === email.toLowerCase() && m.circle === circle)) return err(res, 'Join this circle before chatting', 403)
-      const msg = append('messages', { circle, name: name.trim(), email: email.toLowerCase(), text: text.trim() })
-      return json(res, { ok: true, message: { id: msg.id, name: msg.name, text: msg.text, circle: msg.circle, createdAt: msg.createdAt } }, 201)
+    // ── Forms ─────────────────────────────────────────────────────────────────
+    if (method === 'POST' && p === '/applications') {
+      const { name, email, city, track, title, kind, hours, plan, note } = body
+      if (!name || !email || !track) return err(res, 'name, email, and track are required')
+      if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return err(res, 'Invalid email')
+      const rec = await append('applications', { name: name.trim(), email: email.toLowerCase(), city, track, title, kind, hours, plan, note })
+      return json(res, { ok: true, record: rec }, 201)
     }
-  }
-  const chatDelM = p.match(/^\/chat\/([^/]+)\/messages\/([^/]+)$/)
-  if (method === 'DELETE' && chatDelM) {
-    const circle = decodeURIComponent(chatDelM[1]), id = chatDelM[2]
-    const { email } = body
-    if (!email) return err(res, 'email required')
-    const all = readStore('messages')
-    const msg = all.find(m => m.id === id && m.circle === circle)
-    if (!msg) return err(res, 'Not found', 404)
-    if (msg.email !== email.toLowerCase()) return err(res, 'Not your message', 403)
-    writeStore('messages', all.filter(m => m.id !== id))
-    return json(res, { ok: true })
-  }
+    if (method === 'GET' && p === '/applications') return json(res, await readStore('applications'))
 
-  // ── Forms ─────────────────────────────────────────────────────────────────────
-  if (method === 'POST' && p === '/applications') {
-    const { name, email, city, track, title, kind, hours, plan, note } = body
-    if (!name || !email || !track) return err(res, 'name, email, and track are required')
-    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return err(res, 'Invalid email')
-    return json(res, { ok: true, record: append('applications', { name: name.trim(), email: email.toLowerCase(), city, track, title, kind, hours, plan, note }) }, 201)
-  }
-  if (method === 'GET' && p === '/applications') return json(res, readStore('applications'))
+    if (method === 'POST' && p === '/contact') {
+      const { name, email, topic, message } = body
+      if (!name || !email || !message) return err(res, 'name, email, and message are required')
+      if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return err(res, 'Invalid email')
+      const rec = await append('contact', { name: name.trim(), email: email.toLowerCase(), topic, message: message.trim() })
+      return json(res, { ok: true, record: rec }, 201)
+    }
 
-  if (method === 'POST' && p === '/contact') {
-    const { name, email, topic, message } = body
-    if (!name || !email || !message) return err(res, 'name, email, and message are required')
-    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return err(res, 'Invalid email')
-    return json(res, { ok: true, record: append('contact', { name: name.trim(), email: email.toLowerCase(), topic, message: message.trim() }) }, 201)
-  }
+    if (method === 'POST' && p === '/newsletter') {
+      const { email } = body
+      if (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return err(res, 'Valid email required')
+      if ((await readStore('newsletter')).some(x => x.email === email.toLowerCase())) return err(res, 'Already subscribed', 409)
+      const rec = await append('newsletter', { email: email.toLowerCase() })
+      return json(res, { ok: true, record: rec }, 201)
+    }
 
-  if (method === 'POST' && p === '/newsletter') {
-    const { email } = body
-    if (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return err(res, 'Valid email required')
-    if (readStore('newsletter').some(x => x.email === email.toLowerCase())) return err(res, 'Already subscribed', 409)
-    return json(res, { ok: true, record: append('newsletter', { email: email.toLowerCase() }) }, 201)
-  }
+    if (method === 'POST' && p === '/assessments') {
+      const { answers, recommendation } = body
+      if (!answers || !recommendation) return err(res, 'answers and recommendation are required')
+      const rec = await append('assessments', { answers, recommendation })
+      return json(res, { ok: true, record: rec }, 201)
+    }
 
-  if (method === 'POST' && p === '/assessments') {
-    const { answers, recommendation } = body
-    if (!answers || !recommendation) return err(res, 'answers and recommendation are required')
-    return json(res, { ok: true, record: append('assessments', { answers, recommendation }) }, 201)
+    return err(res, 'Not found', 404)
+  } catch (e) {
+    return err(res, e.message || 'Server error', 500)
   }
-
-  err(res, 'Not found', 404)
 }

@@ -26,10 +26,16 @@ dist-ssr
 # Server runtime data — keep folder, ignore content
 server/data/*.json
 
-# Temp files
-build-out.txt
-build-err.txt
-start-all.cmd
+# Build / deploy scaffolding
+.deps
+.vercel
+build-*.txt
+*-out.txt
+*-err.txt
+deploy-*.log
+vercel-*.log
+vercel-*.txt
+pg-*.log
 
 .vercel
 .env*
