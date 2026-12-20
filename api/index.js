@@ -470,6 +470,42 @@ export default async function handler(req, res) {
       return json(res, { ok: true })
     }
 
+    // ── Scholar stories (learner-submitted, live) ─────────────────────────────
+    if (method === 'GET' && p === '/stories/community') {
+      const rows = await readStore('stories')
+      return json(res, rows.map(x => ({ id: x.id, name: x.name, role: x.role, track: x.track, quote: x.quote, result: x.result, createdAt: x.createdAt })))
+    }
+    if (method === 'GET' && p === '/stories/stats') {
+      const rows = await readStore('stories')
+      const dayAgo = Date.now() - 86400000
+      const byTrack = {}
+      let last24h = 0
+      for (const r of rows) {
+        if (r.track) byTrack[r.track] = (byTrack[r.track] || 0) + 1
+        if (new Date(r.createdAt).getTime() >= dayAgo) last24h++
+      }
+      return json(res, {
+        total: rows.length,
+        last24h,
+        byTrack: Object.entries(byTrack).map(([track, count]) => ({ track, count })).sort((a, b) => b.count - a.count),
+        recentNames: rows.slice(-5).reverse().map(x => x.name),
+      })
+    }
+    if (method === 'POST' && p === '/stories') {
+      const { name, email, role, track, quote, result } = body
+      if (!name || !email || !track || !quote || !result) return err(res, 'name, email, track, quote, and result are required')
+      if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return err(res, 'Invalid email')
+      if (quote.trim().length < 20) return err(res, 'Quote too short — give it at least 20 characters')
+      if (result.trim().length < 10) return err(res, 'Result too short — what changed for you?')
+      if ((await readStore('stories')).some(x => x.email === email.toLowerCase())) return err(res, 'You already shared your story', 409)
+      const rec = await append('stories', {
+        name: name.trim(), email: email.toLowerCase(),
+        role: (role || '').trim(), track: track.trim(),
+        quote: quote.trim(), result: result.trim(),
+      })
+      return json(res, { ok: true, story: { id: rec.id, name: rec.name, role: rec.role, track: rec.track, quote: rec.quote, result: rec.result, createdAt: rec.createdAt } }, 201)
+    }
+
     // ── Forms ─────────────────────────────────────────────────────────────────
     if (method === 'POST' && p === '/applications') {
       const { name, email, city, track, title, kind, hours, plan, note } = body

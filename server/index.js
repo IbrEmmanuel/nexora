@@ -678,6 +678,41 @@ app.post('/api/recommend', (req, res) => {
   res.json({ recommendation: rec, program, studio })
 })
 
+// ── Scholar stories (learner-submitted, live) ─────────────────────────────────
+app.get('/api/stories/community', (_req, res) => {
+  res.json(readStore('stories').map(x => ({ id: x.id, name: x.name, role: x.role, track: x.track, quote: x.quote, result: x.result, createdAt: x.createdAt })))
+})
+app.get('/api/stories/stats', (_req, res) => {
+  const rows = readStore('stories')
+  const dayAgo = Date.now() - 86400000
+  const byTrack = {}
+  let last24h = 0
+  for (const r of rows) {
+    if (r.track) byTrack[r.track] = (byTrack[r.track] || 0) + 1
+    if (new Date(r.createdAt).getTime() >= dayAgo) last24h++
+  }
+  res.json({
+    total: rows.length,
+    last24h,
+    byTrack: Object.entries(byTrack).map(([track, count]) => ({ track, count })).sort((a, b) => b.count - a.count),
+    recentNames: rows.slice(-5).reverse().map(x => x.name),
+  })
+})
+app.post('/api/stories', (req, res) => {
+  const { name, email, role, track, quote, result } = req.body
+  if (!name || !email || !track || !quote || !result) return res.status(400).json({ error: 'name, email, track, quote, and result are required' })
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return res.status(400).json({ error: 'Invalid email' })
+  if (quote.trim().length < 20) return res.status(400).json({ error: 'Quote too short — give it at least 20 characters' })
+  if (result.trim().length < 10) return res.status(400).json({ error: 'Result too short — what changed for you?' })
+  if (readStore('stories').some(x => x.email === email.trim().toLowerCase())) return res.status(409).json({ error: 'You already shared your story' })
+  const rec = append('stories', {
+    name: name.trim(), email: email.trim().toLowerCase(),
+    role: (role || '').trim(), track: track.trim(),
+    quote: quote.trim(), result: result.trim(),
+  })
+  res.status(201).json({ ok: true, story: { id: rec.id, name: rec.name, role: rec.role, track: rec.track, quote: rec.quote, result: rec.result, createdAt: rec.createdAt } })
+})
+
 // ── Form endpoints ────────────────────────────────────────────────────────────
 app.post('/api/applications', (req, res) => {
   const { name, email, city, track, title, kind, hours, plan, note } = req.body
