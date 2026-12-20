@@ -38,6 +38,8 @@ export const api = {
   circles:        () => get('/circles'),
   communityMembers: (circle) => get(`/community/members${circle ? `?circle=${encodeURIComponent(circle)}` : ''}`),
   communityCounts:  () => get('/community/counts'),
+  presenceBeat:     (body) => post('/community/presence', body),
+  presenceList:     (circle) => get(`/community/presence${circle ? `?circle=${encodeURIComponent(circle)}` : ''}`),
   policy:      () => get('/policy'),
   cohortInfo:  () => get('/cohort-info'),
   questions:   () => get('/questions'),

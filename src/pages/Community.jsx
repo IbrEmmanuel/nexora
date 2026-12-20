@@ -32,33 +32,46 @@ function Avatar({ name, size = 36 }) {
   )
 }
 
-// ── Chat room — polling-based, works on serverless ────────────────────────────
+// ── Chat room — polling + presence, works on serverless ───────────────────────
 function ChatRoom({ circle, user, onLeave }) {
   const [messages, setMessages] = useState([])
+  const [online, setOnline] = useState([])
   const [text, setText] = useState('')
   const [sending, setSending] = useState(false)
   const [error, setError] = useState('')
   const bottomRef = useRef(null)
   const inputRef = useRef(null)
-  const latestIdRef = useRef(null)
 
-  // load + poll every 2 seconds
   const fetchMessages = useCallback(() => {
-    api.chatMessages(circle)
-      .then(msgs => {
-        setMessages(msgs)
-        if (msgs.length) latestIdRef.current = msgs[msgs.length - 1].id
-      })
-      .catch(() => {})
+    api.chatMessages(circle).then(setMessages).catch(() => {})
   }, [circle])
 
+  const fetchPresence = useCallback(() => {
+    api.presenceList(circle).then(setOnline).catch(() => {})
+  }, [circle])
+
+  // initial load + tight poll loops
   useEffect(() => {
     fetchMessages()
-    const id = setInterval(fetchMessages, 2000)
-    return () => clearInterval(id)
-  }, [fetchMessages])
+    fetchPresence()
+    const msgTimer = setInterval(fetchMessages, 1500)
+    const presenceTimer = setInterval(fetchPresence, 5000)
+    return () => { clearInterval(msgTimer); clearInterval(presenceTimer) }
+  }, [fetchMessages, fetchPresence])
 
-  // scroll to bottom when new messages arrive
+  // heartbeat so other members see this user as online
+  useEffect(() => {
+    let stopped = false
+    function beat() {
+      if (stopped) return
+      api.presenceBeat({ name: user.name, email: user.email, circle }).catch(() => {})
+      api.presenceList(circle).then(setOnline).catch(() => {})
+    }
+    beat()
+    const id = setInterval(beat, 10000)
+    return () => { stopped = true; clearInterval(id) }
+  }, [circle, user.name, user.email])
+
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: 'smooth' })
   }, [messages.length])
@@ -68,7 +81,9 @@ function ChatRoom({ circle, user, onLeave }) {
     if (!text.trim()) return
     setSending(true); setError('')
     try {
-      await api.chatSend(circle, { name: user.name, email: user.email, text })
+      const out = await api.chatSend(circle, { name: user.name, email: user.email, text })
+      // optimistic append — appears instantly, poll reconciles
+      if (out?.message) setMessages(prev => prev.some(m => m.id === out.message.id) ? prev : [...prev, out.message])
       setText('')
       fetchMessages()
       inputRef.current?.focus()
@@ -102,8 +117,13 @@ function ChatRoom({ circle, user, onLeave }) {
           <strong style={{ fontSize: 16 }}>{circle}</strong>
           <div className="small muted" style={{ marginTop: 2 }}>
             <span style={{ display: 'inline-block', width: 7, height: 7, borderRadius: '50%', background: '#3ee0a2', marginRight: 5, verticalAlign: 'middle' }} />
-            {messages.length} message{messages.length !== 1 ? 's' : ''} · refreshes every 2s
+            {online.length} online · {messages.length} message{messages.length !== 1 ? 's' : ''} · live
           </div>
+          {online.length > 0 && (
+            <div className="small muted" style={{ marginTop: 4 }}>
+              Now in room: {online.map(o => o.name).join(', ')}
+            </div>
+          )}
         </div>
         <button className="btn ghost" style={{ padding: '8px 14px', fontSize: 13 }} onClick={onLeave}>
           ← Leave chat
@@ -213,6 +233,13 @@ export default function Community() {
   useEffect(() => {
     loadAll().catch(() => {}).finally(() => setPageLoading(false))
   }, [])
+
+  // keep member counts fresh while a chat room is open
+  useEffect(() => {
+    if (!chatCircle) return
+    const id = setInterval(() => { loadAll().catch(() => {}) }, 10000)
+    return () => clearInterval(id)
+  }, [chatCircle])
 
   async function join(e) {
     e.preventDefault()

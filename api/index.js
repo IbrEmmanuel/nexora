@@ -411,6 +411,34 @@ export default async function handler(req, res) {
       return json(res, { ok: true, record: rec }, 201)
     }
 
+    // ── Presence (heartbeat + who is online right now) ────────────────────────
+    if (method === 'POST' && p === '/community/presence') {
+      const { name, email, circle } = body
+      if (!name || !email || !circle) return err(res, 'name, email, and circle are required')
+      const now = new Date()
+      const all = await readStore('presence')
+      const key = e => `${e.email}|${e.circle}`
+      const entry = {
+        name: name.trim(),
+        email: email.toLowerCase(),
+        circle,
+        seenAt: now.toISOString(),
+        createdAt: now.toISOString(),
+        id: `${email.toLowerCase()}|${circle}`,
+      }
+      const kept = all.filter(x => now - new Date(x.seenAt) < 60000)
+      const idx = kept.findIndex(x => key(x) === key(entry))
+      if (idx === -1) kept.push(entry); else kept[idx] = entry
+      await saveAll('presence', kept)
+      return json(res, { ok: true })
+    }
+    if (method === 'GET' && p === '/community/presence') {
+      const since = Date.now() - 30000
+      const all = (await readStore('presence')).filter(x => new Date(x.seenAt).getTime() >= since)
+      const filtered = q.circle ? all.filter(x => x.circle === q.circle) : all
+      return json(res, filtered.map(x => ({ name: x.name, circle: x.circle, seenAt: x.seenAt })))
+    }
+
     // ── Circle chat (persisted, polled every 2s by clients) ───────────────────
     const chatMsgM = p.match(/^\/chat\/([^/]+)\/messages$/)
     if (chatMsgM) {
